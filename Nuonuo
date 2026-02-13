@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, maximum-scale=1.0">
+    <title>糯糯新年快乐 - 交互特效版</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Ma+Shan+Zheng&family=Zhi+Mang+Xing&display=swap');
+
+        body {
+            background: #000;
+            margin: 0;
+            overflow: hidden;
+            width: 100vw;
+            height: 100vh;
+            touch-action: none; /* 禁止浏览器默认缩放行为 */
+            cursor: crosshair;
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+
+        /* 文字层 */
+        #text-overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 10;
+            pointer-events: none; /* 让鼠标穿透文字，不影响划动特效 */
+        }
+
+        .text-line {
+            font-family: 'Zhi Mang Xing', cursive;
+            color: #fff;
+            font-size: 6vw;
+            margin: 0.5vh 0;
+            opacity: 0;
+            transform: scale(0.8) translateY(20px);
+            transition: all 1.2s cubic-bezier(0.215, 0.61, 0.355, 1);
+            text-shadow: 0 0 10px rgba(255,255,255,0.5), 
+                         0 0 20px rgba(255,255,255,0.3), 
+                         0 0 30px #00d2ff; /* 改用星空蓝光晕 */
+            text-align: center;
+            filter: blur(4px);
+        }
+
+        .highlight-name {
+            font-family: 'Ma Shan Zheng', cursive;
+            font-size: 11vw;
+            color: #ffeba7;
+            margin: 2vh 0;
+            background: linear-gradient(to bottom, #ffe600, #ff6b6b);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            text-shadow: 0 0 30px rgba(255, 166, 0, 0.6);
+            filter: drop-shadow(0 0 10px #ff0055);
+        }
+
+        .producer {
+            font-size: 3vw;
+            font-family: sans-serif;
+            color: #888;
+            margin-top: 5vh;
+            letter-spacing: 2px;
+            text-shadow: none;
+            font-weight: lighter;
+        }
+
+        .text-line.active {
+            opacity: 1;
+            transform: scale(1) translateY(0);
+            filter: blur(0px);
+        }
+
+        /* 交互提示 */
+        #hint {
+            position: absolute;
+            bottom: 30px;
+            width: 100%;
+            text-align: center;
+            color: rgba(255,255,255,0.4);
+            font-size: 12px;
+            font-family: sans-serif;
+            pointer-events: none;
+            animation: pulse 2s infinite;
+        }
+        @keyframes pulse { 0%, 100% { opacity: 0.3; } 50% { opacity: 0.8; } }
+
+    </style>
+</head>
+<body>
+
+    <canvas id="canvas"></canvas>
+
+    <div id="text-overlay">
+        <div class="text-line" id="t1">愿你眼里有星辰大海</div>
+        <div class="text-line" id="t1-2">不染岁月风尘</div>
+        <div class="text-line" id="t2">愿你心繁花似锦</div>
+        <div class="text-line" id="t2-2">归来不负韶华</div>
+        <div class="text-line highlight-name" id="t3">糯糯新年快乐~</div>
+        <div class="text-line producer" id="t4">Produce by 年糕</div>
+    </div>
+    
+    <div id="hint">✨ 划动屏幕试试写字，点击屏幕发射烟花 ✨</div>
+
+    <script>
+        // --- 基础配置 ---
+        const CONFIG = {
+            autoLaunchRate: 35, // 自动烟花频率
+            particleCount: 100, // 普通爆炸粒子数
+            heartChance: 0.4,   // 40%概率出现爱心烟花
+            gravity: 0.15,      // 降低重力，让烟花滞空更久
+            friction: 0.96
+        };
+
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        let cw, ch;
+        let fireworks = [];
+        let particles = [];
+        let stars = [];
+        let sparklers = []; // 仙女棒拖尾数组
+        let hue = 120;
+        let timerTick = 0;
+
+        // 初始化全屏
+        function resize() {
+            cw = canvas.width = window.innerWidth;
+            ch = canvas.height = window.innerHeight;
+            initStars(); // 重置星空
+        }
+        window.addEventListener('resize', resize);
+        
+        // --- 功能函数 ---
+        function random(min, max) { return Math.random() * (max - min) + min; }
+        function calculateDistance(p1x, p1y, p2x, p2y) { return Math.sqrt(Math.pow((p1x - p2x), 2) + Math.pow((p1y - p2y), 2)); }
+
+        // --- 🌟 背景星空类 ---
+        class Star {
+            constructor() {
+                this.x = random(0, cw);
+                this.y = random(0, ch);
+                this.size = random(0.5, 2);
+                this.blinkSpeed = random(0.01, 0.05);
+                this.alpha = random(0, 1);
+                this.direction = Math.random() > 0.5 ? 1 : -1;
+            }
+            draw() {
+                ctx.fillStyle = `rgba(255, 255, 255, ${this.alpha})`;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+                ctx.fill();
+            }
+            update() {
+                this.alpha += this.blinkSpeed * this.direction;
+                if (this.alpha >= 1 || this.alpha <= 0) this.direction *= -1;
+            }
+        }
+
+        function initStars() {
+            stars = [];
+            for (let i = 0; i < 100; i++) stars.push(new Star());
+        }
+
+        // --- 🎇 烟花火箭类 ---
+        class Firework {
+            constructor(sx, sy, tx, ty) {
+                this.x = sx; this.y = sy; this.sx = sx; this.sy = sy;
+                this.tx = tx; this.ty = ty;
+                this.distanceToTarget = calculateDistance(sx, sy, tx, ty);
+                this.distanceTraveled = 0;
+                this.coordinates = [];
+                this.coordinateCount = 3;
+                while (this.coordinateCount--) this.coordinates.push([this.x, this.y]);
+                this.angle = Math.atan2(ty - sy, tx - sx);
+                this.speed = 2;
+                this.acceleration = 1.05;
+                this.brightness = random(50, 70);
+                this.targetRadius = 1;
+            }
+            update(index) {
+                this.coordinates.pop();
+                this.coordinates.unshift([this.x, this.y]);
+                this.speed *= this.acceleration;
+                let vx = Math.cos(this.angle) * this.speed;
+                let vy = Math.sin(this.angle) * this.speed;
+                this.distanceTraveled = calculateDistance(this.sx, this.sy, this.x + vx, this.y + vy);
+
+                if (this.distanceTraveled >= this.distanceToTarget) {
+                    // 判断是炸爱心还是炸圆形
+                    if (Math.random() < CONFIG.heartChance) {
+                        createHeartExplosion(this.tx, this.ty);
+                    } else {
+                        createParticles(this.tx, this.ty);
+                    }
+                    fireworks.splice(index, 1);
+                } else {
+                    this.x += vx; this.y += vy;
+                }
+            }
+            draw() {
+                ctx.beginPath();
+                ctx.moveTo(this.coordinates[this.coordinates.length - 1][0], this.coordinates[this.coordinates.length - 1][1]);
+                ctx.lineTo(this.x, this.y);
+                ctx.strokeStyle = `hsl(${hue}, 100%, ${this.brightness}%)`;
+                ctx.stroke();
+            }
+        }
+
+        // --- 💥 爆炸粒子类 (通用) ---
+        class Particle {
+            constructor(x, y, type) {
+                this.x = x; this.y = y;
+                this.coordinates = [];
+                this.coordinateCount = 5;
+                while (this.coordinateCount--) this.coordinates.push([this.x, this.y]);
+                
+                // 默认圆形爆炸
+                this.angle = random(0, Math.PI * 2);
+                this.speed = random(1, 10);
+                
+                this.friction = CONFIG.friction;
+                this.gravity = CONFIG.gravity;
+                this.hue = random(hue - 20, hue + 20);
+                this.brightness = random(50, 80);
+                this.alpha = 1;
+                this.decay = random(0.015, 0.03);
+            }
+
+            // 设置自定义速度向量（用于爱心）
+            setVelocity(vx, vy) {
+                this.vx = vx;
+                this.vy = vy;
+            }
+
+            update(index) {
+                this.coordinates.pop();
+                this.coordinates.unshift([this.x, this.y]);
+                
+                if (this.vx !== undefined) {
+                    // 自定义向量模式 (爱心)
+                    this.vx *= this.friction;
+                    this.vy *= this.friction;
+                    this.vy += this.gravity;
+                    this.x += this.vx;
+                    this.y += this.vy;
+                } else {
+                    // 默认极坐标模式 (圆形)
+                    this.speed *= this.friction;
+                    this.x += Math.cos(this.angle) * this.speed;
+                    this.y += Math.sin(this.angle) * this.speed + this.gravity;
+                }
+
+                this.alpha -= this.decay;
+                if (this.alpha <= this.decay) particles.splice(index, 1);
+            }
+            
+            draw() {
+                ctx.beginPath();
+                ctx.moveTo(this.coordinates[this.coordinates.length - 1][0], this.coordinates[this.coordinates.length - 1][1]);
+                ctx.lineTo(this.x, this.y);
+                ctx.strokeStyle = `hsla(${this.hue}, 100%, ${this.brightness}%, ${this.alpha})`;
+                ctx.stroke();
+            }
+        }
+
+        // --- ❤️ 爱心形状计算 ---
+        function createHeartExplosion(x, y) {
+            let count = 60; // 爱心点数
+            for (let i = 0; i < count; i++) {
+                // 爱心参数方程
+                let t = (Math.PI * 2 * i) / count;
+                let dx = 16 * Math.pow(Math.sin(t), 3);
+                let dy = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)); // 翻转Y
+                
+                // 缩放力度
+                let scale = random(0.5, 0.8); 
+                
+                let p = new Particle(x, y);
+                // 强制变成粉色系
+                p.hue = random(320, 350); 
+                p.setVelocity(dx * scale, dy * scale);
+                particles.push(p);
+            }
+        }
+
+        function createParticles(x, y) {
+            let count = CONFIG.particleCount;
+            while (count--) particles.push(new Particle(x, y));
+        }
+
+        // --- ✨ 仙女棒拖尾类 (Sparkler) ---
+        class Sparkler {
+            constructor(x, y) {
+                this.x = x; this.y = y;
+                this.size = random(1, 3);
+                this.life = 1;
+                this.decay = 0.05; // 消失速度
+                this.color = `hsl(${hue + 40}, 100%, 80%)`; // 偏金亮色
+                this.vx = random(-1, 1);
+                this.vy = random(-1, 1);
+            }
+            update(index) {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.life -= this.decay;
+                if(this.life <= 0) sparklers.splice(index, 1);
+            }
+            draw() {
+                ctx.globalAlpha = this.life;
+                ctx.fillStyle = this.color;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.size, 0, Math.PI*2);
+                ctx.fill();
+                ctx.globalAlpha = 1;
+            }
+        }
+
+        // --- 🎮 交互事件监听 ---
+        let isTouching = false;
+        
+        function handleInteraction(x, y) {
+            // 生成仙女棒粒子
+            for(let i=0; i<3; i++) {
+                sparklers.push(new Sparkler(x, y));
+            }
+        }
+
+        // 鼠标/触摸移动逻辑
+        canvas.addEventListener('mousemove', e => handleInteraction(e.clientX, e.clientY));
+        canvas.addEventListener('touchmove', e => {
+            e.preventDefault();
+            for(let i=0; i<e.touches.length; i++) {
+                handleInteraction(e.touches[i].clientX, e.touches[i].clientY);
+            }
+        }, {passive: false});
+
+        // 点击/触摸发射烟花
+        canvas.addEventListener('mousedown', e => {
+            e.preventDefault();
+            fireworks.push(new Firework(cw/2, ch, e.clientX, e.clientY));
+        });
+        canvas.addEventListener('touchstart', e => {
+            e.preventDefault();
+            for(let i=0; i<e.touches.length; i++) {
+                fireworks.push(new Firework(cw/2, ch, e.touches[i].pageX, e.touches[i].pageY));
+                handleInteraction(e.touches[i].pageX, e.touches[i].pageY);
+            }
+        }, {passive: false});
+
+        // --- 🎞️ 动画主循环 ---
+        function loop() {
+            requestAnimationFrame(loop);
+            hue += 0.5;
+
+            // 拖尾背景
+            ctx.globalCompositeOperation = 'destination-out';
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.3)'; // 数值越小拖尾越长
+            ctx.fillRect(0, 0, cw, ch);
+            
+            // 切换混合模式
+            ctx.globalCompositeOperation = 'lighter';
+
+            // 1. 绘制星星
+            stars.forEach(star => { star.draw(); star.update(); });
+
+            // 2. 绘制烟花
+            let i = fireworks.length;
+            while (i--) {
+                fireworks[i].draw();
+                fireworks[i].update(i);
+            }
+
+            // 3. 绘制爆炸粒子
+            let j = particles.length;
+            while (j--) {
+                particles[j].draw();
+                particles[j].update(j);
+            }
+
+            // 4. 绘制仙女棒轨迹
+            let k = sparklers.length;
+            while(k--) {
+                sparklers[k].draw();
+                sparklers[k].update(k);
+            }
+
+            // 自动发射
+            if (timerTick >= CONFIG.autoLaunchRate) {
+                fireworks.push(new Firework(random(cw*0.1, cw*0.9), ch, random(cw*0.1, cw*0.9), random(ch*0.1, ch*0.5)));
+                timerTick = 0;
+            } else {
+                timerTick++;
+            }
+        }
+
+        // --- 📜 文字逻辑 ---
+        resize();
+        initStars();
+        loop();
+
+        // 触发大烟花 (混合爱心和圆形)
+        function bigExplosion() {
+            for(let i=0; i<15; i++) {
+                setTimeout(() => {
+                    fireworks.push(new Firework(random(cw*0.2, cw*0.8), ch, random(cw*0.1, cw*0.9), random(ch*0.1, ch*0.6)));
+                }, i * 150);
+            }
+        }
+
+        const lines = [
+            {id:'t1', time:1000}, {id:'t1-2', time:2500},
+            {id:'t2', time:4500}, {id:'t2-2', time:6000},
+            {id:'t3', time:8000, action: bigExplosion},
+            {id:'t4', time:11000}
+        ];
+        
+        lines.forEach(item => {
+            setTimeout(() => {
+                const el = document.getElementById(item.id);
+                el.classList.add('active');
+                if (item.action) item.action();
+            }, item.time);
+        });
+
+    </script>
+</body>
+</html>
